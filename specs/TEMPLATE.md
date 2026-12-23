@@ -31,7 +31,7 @@
 
 <!-- None, or: the migration (NNNN_*.sql), whether schemas.py changes in
      lockstep, index implications for the claim/reclaim paths, and the
-     "Upgrading from vX" note CHANGELOG.md will need. -->
+     "Upgrading from vX" note docs/schema.md will need. -->
 
 ### Contracts and invariants
 
@@ -58,7 +58,7 @@
 
 ## Docs impact
 
-<!-- Which of README.md, docs/, CHANGELOG.md, src/outbox/.agents/skills/*,
+<!-- Which of README.md, docs/, src/outbox/.agents/skills/*,
      VERSIONING.md, and AGENTS.md need updating when this lands. -->
 
 ## Open questions

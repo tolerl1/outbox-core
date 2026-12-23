@@ -223,7 +223,6 @@ Integration (real Postgres, `tests/integration/`, marked `integration`):
 - `docs/schema.md` - document the new index.
 - `docs/reference.md` - `partition_key` field descriptions on
   `OutboxMessage`/`OutboundMessage`, and `claim_batch`'s docstring if quoted.
-- `CHANGELOG.md` - `[Unreleased]` entry.
 - `skills/outbox-integrate` - check whether it currently describes
   `partition_key` as inert; correct if so.
 - `skills/outbox-review` - update if it has a "no ordering" checklist item.
