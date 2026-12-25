@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    PrimaryKeyConstraint,
     Table,
     Text,
     text,
@@ -75,7 +76,7 @@ class MessageStatus(StrEnum):
 outbox_message = Table(
     "outbox_message",
     metadata,
-    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("id", BigInteger, Identity(always=True)),
     Column("topic", Text, nullable=False),
     Column("partition_key", Text, nullable=True),
     Column("content_type", Text, nullable=False, server_default="application/json"),
@@ -97,6 +98,9 @@ outbox_message = Table(
     Column("last_error", Text, nullable=True),
     Column("delivered_at", TIMESTAMP(timezone=True), nullable=True),
     *timestamp_columns(),
+    # Named explicitly: the shipped SQL uses Postgres' default name, which the
+    # naming convention above would otherwise replace.
+    PrimaryKeyConstraint("id", name="outbox_message_pkey"),
     CheckConstraint(
         f"status IN ({', '.join(repr(s.value) for s in MessageStatus)})",
         name="status",

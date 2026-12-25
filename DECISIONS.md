@@ -99,3 +99,19 @@ tests can refer to them. Each entry has the question, the options, the answer, a
 **Options:** Minor; or straight to 1.0.0.
 
 **Answer (2026-12-23, user):** Minor. The maintainer chooses when to release 1.0.
+
+## D-013: Draining a keyed backlog
+
+**Question:** When should `run_forever()` skip its sleep, given that a claim takes one message per key?
+
+**Options:** After any claim; after any delivery; or only after a keyed delivery (or a full batch, as before).
+
+**Answer (2026-12-25, agent's call, for review):** Only after a keyed delivery. Unkeyed traffic keeps its batching, and a failing key can't cause a busy loop.
+
+## D-014: Primary key name
+
+**Question:** `schemas.py` and the shipped SQL named the primary key differently. Which one changes?
+
+**Options:** `schemas.py`; or the SQL.
+
+**Answer (2026-12-25, agent's call, for review):** `schemas.py`, to `outbox_message_pkey`. The SQL is the shipped artifact, and nothing is on PyPI yet.

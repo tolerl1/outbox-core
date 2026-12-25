@@ -25,7 +25,7 @@ _MISSING_DATABASE_URL = """\
 OUTBOX_TEST_DATABASE_URL is not set. The integration suite needs a real \
 Postgres to run against — point one at it, e.g.:
 
-  docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=outbox postgres:16
+  docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=outbox postgres:18
   export OUTBOX_TEST_DATABASE_URL=postgresql://postgres:outbox@localhost:5432/postgres
 """
 
@@ -48,6 +48,9 @@ def postgres_url() -> str:
     Postgres you point at explicitly — no container gets spun up on your behalf."""
     url = os.environ.get("OUTBOX_TEST_DATABASE_URL")
     if not url:
+        # CI sets this so a missing database fails the job instead of passing it.
+        if os.environ.get("OUTBOX_REQUIRE_DATABASE"):
+            pytest.fail(_MISSING_DATABASE_URL)
         pytest.skip(_MISSING_DATABASE_URL)
     return _as_asyncpg_url(url)
 

@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import cast
 
-from sqlalchemy import Text, bindparam, case, func, text, update
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import Text, bindparam, case, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from outbox.schemas import MessageStatus, outbox_message
-from outbox.types import ClaimedMessage
+from outbox.types import ClaimedMessage, ReclaimedMessage
 
 # The make_interval(secs => :lease_seconds) expression below is mirrored by the
 # seconds_interval helper in relay._sql — keep the two in sync when editing.
@@ -51,19 +49,29 @@ def _reclaim_stmt(max_attempts: int):
     reached max_attempts) or dead-lettered (if they have). Dead-lettered rows
     keep their worker_id to record which worker held the final claim.
 
+    Rows another transaction has locked are skipped and picked up by a later
+    pass, so one stalled transaction can't block every relay's poll cycle, and
+    concurrent reclaims can't deadlock on each other.
+
     Args:
         max_attempts (int): the maximum number of attempts from the retry policy
 
     Returns:
         Update: a SQLAlchemy update statement for reclaiming expired leases
     """
-    exhausted = outbox_message.c.attempts >= max_attempts
-    return (
-        update(outbox_message)
+    expired = (
+        select(outbox_message.c.id)
         .where(
             outbox_message.c.status == MessageStatus.CLAIMED.value,
             outbox_message.c.lease_expires_at < func.now(),
         )
+        .with_for_update(skip_locked=True)
+        .cte("expired")
+    )
+    exhausted = outbox_message.c.attempts >= max_attempts
+    return (
+        update(outbox_message)
+        .where(outbox_message.c.id == expired.c.id)
         .values(
             status=case(
                 (exhausted, MessageStatus.DEAD_LETTER.value),
@@ -87,6 +95,12 @@ def _reclaim_stmt(max_attempts: int):
                 else_=outbox_message.c.last_error,
             ),
             updated_at=func.now(),
+        )
+        .returning(
+            outbox_message.c.id,
+            outbox_message.c.topic,
+            outbox_message.c.attempts,
+            outbox_message.c.status,
         )
     )
 
@@ -172,7 +186,9 @@ async def claim_batch(
     ]
 
 
-async def reclaim_expired_leases(conn: AsyncConnection | AsyncSession, *, max_attempts: int) -> int:
+async def reclaim_expired_leases(
+    conn: AsyncConnection | AsyncSession, *, max_attempts: int
+) -> list[ReclaimedMessage]:
     """Return claimed-but-abandoned rows to pending or dead-letter them.
 
     A row whose lease expired but which has already reached `max_attempts` is
@@ -187,7 +203,15 @@ async def reclaim_expired_leases(conn: AsyncConnection | AsyncSession, *, max_at
         max_attempts (int): the maximum number of attempts from the retry policy
 
     Returns:
-        int: number of rows reclaimed
+        list[ReclaimedMessage]: the rows reclaimed, in no guaranteed order
     """
-    result = cast("CursorResult[None]", await conn.execute(_reclaim_stmt(max_attempts)))
-    return result.rowcount
+    result = await conn.execute(_reclaim_stmt(max_attempts))
+    return [
+        ReclaimedMessage(
+            id=row.id,
+            topic=row.topic,
+            attempts=row.attempts,
+            dead_lettered=row.status == MessageStatus.DEAD_LETTER.value,
+        )
+        for row in result
+    ]

@@ -25,8 +25,9 @@ This library gives you:
   carries.
 - **No ordering guarantee across different or absent `partition_key`s** -
   pushed to consumers, since most simple transports don't preserve it
-  either. Messages sharing a non-null `partition_key` *are* delivered in
-  relative order (see [Delivering](delivering.md#per-key-ordering)).
+  either. Messages sharing a non-null `partition_key` are delivered in
+  relative order, with a few exceptions (see
+  [Delivering](delivering.md#per-key-ordering)).
 - **A pluggable delivery side** - implement one `async def send()` and
   you're not tied to any broker.
 

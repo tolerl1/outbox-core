@@ -226,7 +226,9 @@ async def run_forever(self) -> None
 Runs `poll_once()` in a loop with automatic resilience and backpressure.
 
 Catches exceptions from `poll_once()` and sleeps before retrying. Skips sleep
-when a full batch is claimed (backlog still being drained).
+when a full batch is claimed (backlog still being drained) or when a keyed
+message was delivered (its key's next message may now be claimable). A failed
+keyed message doesn't skip the sleep.
 
 ### `outbox.RelayConfig`
 
@@ -251,9 +253,8 @@ or config files.
 - `topics` (`list[str] | None`, default `None`): topics to claim; `None`
   claims all topics, empty list is rejected as a config plumbing bug.
 - `poll_interval` (`timedelta`, default `timedelta(seconds=5)`): sleep
-  between consecutive `poll_once()` cycles in `run_forever()`; skipped
-  entirely while full batches are being claimed, so it only paces the
-  idle/partial case.
+  between consecutive `poll_once()` cycles in `run_forever()`; skipped after
+  a cycle that claimed a full batch or delivered a keyed message.
 - `batch_size` (`int`, default `100`): maximum number of messages to claim
   per cycle.
 - `lease_duration` (`timedelta`, default `timedelta(seconds=30)`): duration a

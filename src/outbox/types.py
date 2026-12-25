@@ -100,6 +100,26 @@ class ClaimedMessage:
 
 
 @dataclass(slots=True)
+class ReclaimedMessage:
+    """Represent an expired claim that a reclaim pass moved out of 'claimed'.
+
+    Internal type carrying only what is safe to log about the row.
+
+    Attributes:
+        id (int): outbox row ID
+        topic (str): message's routing key
+        attempts (int): number of times this message has been claimed
+        dead_lettered (bool): True if the row was dead-lettered, False if it
+            went back to pending
+    """
+
+    id: int
+    topic: str
+    attempts: int
+    dead_lettered: bool
+
+
+@dataclass(slots=True)
 class RelayCycleResult:
     """Summarize results from one Relay.poll_once() cycle.
 
