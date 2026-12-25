@@ -1,6 +1,6 @@
 # Spec 0001: Per-key delivery ordering via partition_key head-of-line blocking
 
-- **Status**: Accepted
+- **Status**: Implemented
 - **Author(s)**: toler1
 - **Date**: 2026-07-25
 - **Related**: none yet
