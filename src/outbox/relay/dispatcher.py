@@ -15,7 +15,7 @@ from outbox.config import RelayConfig
 from outbox.providers.protocol import MessageProvider
 from outbox.relay.claim import claim_batch, reclaim_expired_leases
 from outbox.relay.outcomes import mark_dead_letter, mark_delivered, schedule_retry
-from outbox.types import ClaimedMessage, OutboundMessage, RelayCycleResult
+from outbox.types import ClaimedMessage, OutboundMessage, ReclaimedMessage, RelayCycleResult
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +33,9 @@ class Relay:
     for the recommended purge query.
 
     Emits stdlib logging records under this module's logger name: claims and
-    deliveries at DEBUG, retries at WARNING, dead-letters at ERROR with the
-    triggering exception. Wire to a metrics/tracing stack via a handler or
-    logging→OTel bridge.
+    deliveries at DEBUG, retries and reclaimed leases at WARNING, dead-letters
+    at ERROR (with the triggering exception, unless an expired lease caused
+    it). Wire to a metrics/tracing stack via a handler or logging→OTel bridge.
 
     Attributes:
         _session_factory (async_sessionmaker[AsyncSession]): factory for
@@ -66,6 +66,9 @@ class Relay:
         self._provider = provider
         self._config = config
         self._worker_id = worker_id or f"relay-{uuid.uuid4().hex[:12]}"
+        # Whether the last cycle delivered a keyed message, which may have made
+        # that key's next message claimable. Read by run_forever().
+        self._delivered_keyed = False
 
     async def poll_once(self) -> RelayCycleResult:
         """Run one poll, claim, and dispatch cycle.
@@ -78,11 +81,13 @@ class Relay:
             RelayCycleResult: counts and timing for the cycle
         """
         start = time.monotonic()
+        self._delivered_keyed = False
 
         async with self._session_factory() as session, session.begin():
-            await reclaim_expired_leases(
+            reclaimed = await reclaim_expired_leases(
                 session, max_attempts=self._config.retry_policy.max_attempts
             )
+        self._log_reclaimed(reclaimed)
 
         async with self._session_factory() as session, session.begin():
             claimed = await claim_batch(
@@ -128,6 +133,8 @@ class Relay:
                         )
                         outcome = "failed"
                 counts[outcome] += 1
+                if outcome == "delivered" and message.partition_key is not None:
+                    self._delivered_keyed = True
 
             async with asyncio.TaskGroup() as tg:
                 for message in claimed:
@@ -149,20 +156,23 @@ class Relay:
         """Run poll_once() in a loop with automatic resilience and backpressure.
 
         Catches exceptions from poll_once() and sleeps before retrying. Skips
-        sleep when a full batch is claimed (backlog still being drained).
+        sleep when a full batch is claimed (backlog still being drained) or
+        when a keyed message was delivered (its key's next message may now be
+        claimable). A failed keyed message doesn't skip the sleep, so a stuck
+        key can't turn this into a busy loop.
         """
         while True:
-            claimed_full_batch = False
+            poll_again_now = False
             try:
                 result = await self.poll_once()
-                claimed_full_batch = result.claimed >= self._config.batch_size
+                poll_again_now = result.claimed >= self._config.batch_size or self._delivered_keyed
             except Exception:
                 logger.error(
                     "outbox relay poll cycle failed, will retry after the poll interval",
                     exc_info=True,
                     extra={"outbox_worker_id": self._worker_id},
                 )
-            if not claimed_full_batch:
+            if not poll_again_now:
                 await self._sleep(self._config.poll_interval)
 
     async def _sleep(self, duration: timedelta) -> None:
@@ -262,6 +272,37 @@ class Relay:
             extra={"outbox_message_id": message_id, "outbox_attempt": attempt},
         )
         return "failed"
+
+    def _log_reclaimed(self, reclaimed: list[ReclaimedMessage]) -> None:
+        """Log each row whose expired lease was reclaimed.
+
+        Args:
+            reclaimed (list[ReclaimedMessage]): rows the reclaim pass moved
+        """
+        for message in reclaimed:
+            extra = {
+                "outbox_message_id": message.id,
+                "outbox_attempt": message.attempts,
+                "outbox_worker_id": self._worker_id,
+            }
+            if message.dead_lettered:
+                logger.error(
+                    "dead-lettered outbox message id=%s topic=%s: lease expired after "
+                    "%d attempt(s)",
+                    message.id,
+                    message.topic,
+                    message.attempts,
+                    extra=extra,
+                )
+            else:
+                logger.warning(
+                    "outbox message id=%s topic=%s returned to pending: lease expired on "
+                    "attempt %d",
+                    message.id,
+                    message.topic,
+                    message.attempts,
+                    extra=extra,
+                )
 
     def _log_fenced_out(self, message_id: int, outcome: str) -> None:
         """Log that an outcome update was fenced out by lease reclamation.

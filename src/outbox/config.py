@@ -20,9 +20,8 @@ class RelayConfig(BaseModel):
         topics (list[str] | None): topics to claim; None claims all topics,
             empty list is rejected as a config plumbing bug
         poll_interval (timedelta): sleep between consecutive poll_once()
-            cycles in run_forever(); skipped entirely while full batches are
-            being claimed, so it only paces the idle/partial case
-            (default 5 seconds)
+            cycles in run_forever(); skipped after a cycle that claimed a full
+            batch or delivered a keyed message (default 5 seconds)
         batch_size (int): maximum number of messages to claim per cycle
             (default 100)
         lease_duration (timedelta): duration a worker holds a claimed message;

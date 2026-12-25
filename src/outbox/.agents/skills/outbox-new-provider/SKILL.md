@@ -23,11 +23,12 @@ called by the `Relay`.
 
 `id` is the outbox row's id, stable across redeliveries of the same message -
 delivery is at-least-once, so propagate it to consumers as their dedup key
-(a transport message id, or a header). Use `content_type` to set the
+(a transport message id, or a header). It is unique per outbox table only, so
+prefix it with the service name if several services share a destination. Use `content_type` to set the
 transport's content-type metadata where it has one (`application/json` for
 dict payloads).
 
-## The two rules that matter
+## The three rules that matter
 
 1. **`send()` is a single attempt. It is not a retry loop.** The `Relay`
    already owns retry count, backoff scheduling, and dead-lettering (see
@@ -45,12 +46,23 @@ dict payloads).
    the same shape of bug as the dual-write problem the library exists to fix,
    just relocated into the provider instead of the caller.
 
+3. **Bound every send with a timeout well below the relay's
+   `lease_duration`, and raise when it expires.** The relay sets no timeout of
+   its own: a `send()` that never returns stalls that relay's whole poll loop
+   without logging anything. Use the client's own timeout setting, or wrap the
+   call in `asyncio.timeout()`.
+
+`send()` must be `async def`. `isinstance(provider, MessageProvider)` only
+checks that a `send` attribute exists, so a synchronous one passes that check,
+then sends the message on every attempt and still ends up dead-lettered.
+
 ## Payload size limits
 
 If the transport has a hard message-size limit (Azure Storage Queue: ~64KB
 base64-encoded; SQS: 256KB; etc.), check `len(message.payload)` and raise
 `outbox.errors.PayloadTooLargeError` rather than silently truncating,
-compressing without the consumer's knowledge, or dropping the message. There
+compressing without the consumer's knowledge, or dropping the message. The
+relay retries this error like any other, then dead-letters the message. There
 is no size limit enforced by the core library - it's
 transport-agnostic, so this check belongs in the provider, not upstream.
 

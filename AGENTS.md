@@ -29,7 +29,9 @@ weaken them:
    claims a keyed row once every earlier same-key row has resolved to
    `delivered` or `dead_letter`, claiming oldest-id-first among committed
    rows, which matches enqueue order for the common case of
-   non-overlapping same-key writers (see
+   non-overlapping same-key writers. Overlapping same-key writers and a
+   manual dead-letter requeue are the two known exceptions: either can put
+   two same-key messages in flight at once (see
    `specs/0001-partition-key-ordering.md` and
    `docs/delivering.md#per-key-ordering`). This is a real, intentional
    narrowing of the contract, not a bug - don't "fix" the claim query to
@@ -50,7 +52,8 @@ sets a new one.
 
 - **Skipped integration tests look like a pass.** `uv run pytest` skips them
   without `OUTBOX_TEST_DATABASE_URL`; check the skip count before claiming
-  the relay or schema works.
+  the relay or schema works. CI sets `OUTBOX_REQUIRE_DATABASE`, which turns
+  that skip into a failure.
 - **Slow batches outlive their lease.** The lease clock starts at claim time
   for the whole batch, so anything that slows dispatch can cause duplicates
   and burn `attempts` without a real send failure.
@@ -252,8 +255,9 @@ numbered spec; changes that need a spec still get one in its own PR first.
 
 When a task reaches one of these, stop and say exactly which.
 
-- Releases: starting the Release workflow, pushing version tags, and PyPI
-  account and trusted publisher settings.
+- Releases: starting the Release workflow, pushing version tags, PyPI
+  account and trusted publisher settings, and the protection rules of the
+  `pypi` GitHub environment.
 
 ## Not doing
 

@@ -25,6 +25,7 @@ writer = OutboxWriter()
 
 async def create_order(session: AsyncSession, order: Order) -> None:
     session.add(order)
+    await session.flush()  # populate order.id if the database generates it
     await writer.enqueue(
         session,
         OutboxMessage(topic="orders.created", payload={"order_id": order.id}),

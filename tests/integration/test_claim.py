@@ -143,12 +143,12 @@ async def test_reclaim_expired_leases_returns_claimed_rows_to_pending(
         await claim_batch(conn, batch_size=10, lease_duration=timedelta(seconds=-1), worker_id="w1")
 
     async with engine.begin() as conn:
-        reclaimed_count = await reclaim_expired_leases(conn, max_attempts=3)
+        reclaimed = await reclaim_expired_leases(conn, max_attempts=3)
 
     async with engine.begin() as conn:
         row = (await conn.execute(select(outbox_message))).one()
 
-    assert reclaimed_count == 1
+    assert len(reclaimed) == 1
     assert row.status == "pending"
     assert row.claimed_at is None
     assert row.lease_expires_at is None
@@ -164,12 +164,12 @@ async def test_reclaim_expired_leases_leaves_unexpired_leases_alone(
         await claim_batch(conn, batch_size=10, lease_duration=timedelta(seconds=30), worker_id="w1")
 
     async with engine.begin() as conn:
-        reclaimed_count = await reclaim_expired_leases(conn, max_attempts=3)
+        reclaimed = await reclaim_expired_leases(conn, max_attempts=3)
 
     async with engine.begin() as conn:
         row = (await conn.execute(select(outbox_message))).one()
 
-    assert reclaimed_count == 0
+    assert reclaimed == []
     assert row.status == "claimed"
 
 
@@ -183,12 +183,12 @@ async def test_reclaim_expired_leases_dead_letters_rows_at_max_attempts(
         await claim_batch(conn, batch_size=10, lease_duration=timedelta(seconds=-1), worker_id="w1")
 
     async with engine.begin() as conn:
-        reclaimed_count = await reclaim_expired_leases(conn, max_attempts=3)
+        reclaimed = await reclaim_expired_leases(conn, max_attempts=3)
 
     async with engine.begin() as conn:
         row = (await conn.execute(select(outbox_message))).one()
 
-    assert reclaimed_count == 1
+    assert len(reclaimed) == 1
     assert row.status == "dead_letter"
     assert row.attempts == 3
     assert row.claimed_at is None
@@ -473,8 +473,8 @@ async def test_a_lease_expired_older_message_keeps_blocking_until_it_resolves(
     assert claimed == []
 
     async with engine.begin() as conn:
-        reclaimed_count = await reclaim_expired_leases(conn, max_attempts=5)
-    assert reclaimed_count == 1
+        reclaimed = await reclaim_expired_leases(conn, max_attempts=5)
+    assert len(reclaimed) == 1
 
     async with engine.begin() as conn:
         # The reclaimed older row (back to 'pending') is what gets claimed

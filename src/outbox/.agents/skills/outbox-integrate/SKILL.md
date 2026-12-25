@@ -30,6 +30,7 @@ writer = OutboxWriter()  # stateless, safe to share/reuse
 
 async def create_order(session: AsyncSession, order: Order) -> None:
     session.add(order)  # the caller's own domain write
+    await session.flush()  # populate order.id if the database generates it
     await writer.enqueue(
         session,
         OutboxMessage(
@@ -75,9 +76,9 @@ from outbox import Relay, RelayConfig, RetryPolicy
 
 config = RelayConfig(
     retry_policy=RetryPolicy(
-        max_attempts=5,
+        max_attempts=12,
         base_backoff=timedelta(seconds=1),
-        max_backoff=timedelta(seconds=30),
+        max_backoff=timedelta(minutes=5),
         jitter=True,
     ),
 )
@@ -88,6 +89,12 @@ await relay.run_forever()
 # or, if you'd rather drive it from an existing scheduler/cron:
 result = await relay.poll_once()
 ```
+
+Size `max_attempts` and `max_backoff` to outlast a realistic transport
+outage: once they run out, the message is dead-lettered and waits for a
+manual requeue. The values above wait at most about 18 minutes in total, and
+about half that on average because `jitter=True` shortens each wait. Every
+relay on the same table should use the same `max_attempts`.
 
 `my_message_provider` is anything implementing the `outbox.MessageProvider`
 protocol - see the `outbox-new-provider` skill if one doesn't exist yet for
@@ -101,9 +108,14 @@ The `outbox_message` table must exist before any of this runs - apply
 `src/outbox/migrations/sql/0001_initial.sql` directly, or include
 `outbox.schemas.metadata` in your own Alembic `target_metadata` and autogenerate.
 Do not hand-roll a different schema - the claim query in `outbox.relay.claim`
-depends on the exact column set and on the two shipped partial indexes
-(`(available_at, id) WHERE status = 'pending'` for claiming,
-`(lease_expires_at) WHERE status = 'claimed'` for lease reclaim).
+depends on the exact column set and on the three shipped partial indexes:
+
+- `ix_outbox_pending` on `(available_at, id) WHERE status = 'pending'`, for
+  claiming.
+- `ix_outbox_claimed_lease` on `(lease_expires_at) WHERE status = 'claimed'`,
+  for lease reclaim.
+- `ix_outbox_partition_key_blocking` on `(partition_key, id) WHERE status IN
+  ('pending', 'claimed') AND partition_key IS NOT NULL`, for per-key ordering.
 
 ## Checklist for reviewing your own integration before you're done
 
