@@ -1,0 +1,45 @@
+# How commits on main become versions and changelogs. The Release workflow runs git-cliff with this.
+
+[changelog]
+trim = true
+body = """
+{% set breaking = commits | filter(attribute="breaking", value=true) -%}
+{% if breaking %}
+### Breaking changes
+
+{% for commit in breaking -%}
+- {{ commit.message | split(pat="\n") | first | upper_first }}
+{% endfor %}
+{% endif %}
+{%- set others = commits | filter(attribute="breaking", value=false) -%}
+{% for name in ["Added", "Fixed", "Faster"] -%}
+{% set group = others | filter(attribute="group", value=name) -%}
+{% if group %}
+### {{ name }}
+
+{% for commit in group -%}
+- {{ commit.message | split(pat="\n") | first | upper_first }}
+{% endfor %}
+{% endif %}
+{%- endfor %}
+"""
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+filter_commits = true
+# A breaking change counts whatever its type.
+protect_breaking_commits = true
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+# Anything skipped here releases nothing.
+commit_parsers = [
+  { message = "^feat", group = "Added" },
+  { message = "^fix", group = "Fixed" },
+  { message = "^perf", group = "Faster" },
+  { message = ".*", skip = true },
+]
+
+[bump]
+features_always_bump_minor = true
+# At 0.x a breaking change bumps minor (see VERSIONING.md); from 1.0 it bumps major.
+breaking_always_bump_major = false

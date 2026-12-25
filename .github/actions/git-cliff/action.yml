@@ -1,0 +1,16 @@
+name: Install git-cliff
+description: Downloads a pinned git-cliff release for Linux x64 and checks it before use.
+runs:
+  using: composite
+  steps:
+    - run: |
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/git-cliff.tar.gz" \
+          "https://github.com/orhun/git-cliff/releases/download/v$VERSION/git-cliff-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+        echo "$SHA256  $RUNNER_TEMP/git-cliff.tar.gz" | sha256sum --check --strict
+        mkdir -p "$RUNNER_TEMP/git-cliff"
+        tar -xzf "$RUNNER_TEMP/git-cliff.tar.gz" -C "$RUNNER_TEMP/git-cliff" --strip-components=1
+        echo "$RUNNER_TEMP/git-cliff" >> "$GITHUB_PATH"
+      shell: bash
+      env:
+        VERSION: 2.14.2
+        SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4

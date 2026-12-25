@@ -1,0 +1,89 @@
+# Publishes a new version to PyPI when the maintainer starts it from Actions → Release → Run workflow
+# on main, and the merges since the last tag warrant one (see cliff.toml). Dry run only shows what
+# would ship. PyPI trusts this repository and this file's name, release.yml: renaming it stops
+# publishing.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: show the next version and its changelog, and publish nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One release at a time. A newer run waits rather than cancelling a release halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # Works out the version, tests and builds. It can't publish or write to the repository.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/git-cliff
+      - id: plan
+        run: python3 scripts/release_plan.py
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+      # Nothing is cached here, so a cache written elsewhere can't reach a release.
+      - if: steps.plan.outputs.version != ''
+        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3.2.4
+        with:
+          enable-cache: false
+      - if: steps.plan.outputs.version != ''
+        run: uv sync --locked
+      - if: steps.plan.outputs.version != ''
+        run: uv run pytest -m "not integration"
+      # Only this job's copy of pyproject.toml changes.
+      - if: steps.plan.outputs.version != ''
+        run: |
+          uv version --frozen "$VERSION"
+          uv build
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+      - if: steps.plan.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          overwrite: true
+
+  # The only job that can publish. It installs no dependencies and builds nothing.
+  publish:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3.2.4
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/git-cliff
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - run: python3 scripts/release_publish.py
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
