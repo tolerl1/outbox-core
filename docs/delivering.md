@@ -120,7 +120,7 @@ way. It comes with the same trade-off those transports have:
   terminal and unblocks the key). Today, one bad message only delays itself;
   under per-key ordering, one bad message delays its entire key's backlog.
   Alert on a growing per-key backlog the same way you'd alert on overall
-  `dead_letter` count (see "Monitoring" in the README).
+  `dead_letter` count (see [Monitoring](operations.md#monitoring)).
 - **A lease-expiry reclaim can delay unblocking longer than a normal retry
   would.** A worker dying mid-send while holding a keyed claim leaves that
   key blocked until `lease_expires_at` passes and the next
@@ -132,12 +132,12 @@ way. It comes with the same trade-off those transports have:
   messages dispatches effectively serially no matter how high
   `dispatch_concurrency` is set; a key's throughput is bounded by its own
   round-trip latency, not concurrency.
-- **A manual dead-letter requeue does not retroactively fix order.** If an
-  older keyed message dead-letters while a newer same-key message is already
-  claimed and delivers (the older message's terminal status stops blocking
-  the newer one), and you later requeue the older message via the README's
-  documented requeue query, it delivers *after* the newer one already went
-  out. Nothing can retroactively repair this - it's a known limitation, not
+- **A manual dead-letter requeue does not retroactively fix order.** Once
+  an older keyed message dead-letters, its terminal status stops blocking
+  the key, so newer same-key messages become claimable and deliver. If you
+  later requeue the older message with the
+  [requeue query](operations.md#recovering-dead-lettered-rows), it delivers
+  *after* the newer ones already went out. Nothing can retroactively repair this - it's a known limitation, not
   a bug to work around.
 
 Ordering is scoped to the key alone, globally - not per-topic. Two messages

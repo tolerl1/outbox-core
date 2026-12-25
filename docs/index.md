@@ -25,8 +25,10 @@ This library gives you:
   carries.
 - **No ordering guarantee across different or absent `partition_key`s** -
   pushed to consumers, since most simple transports don't preserve it
-  either. Messages sharing a non-null `partition_key` *are* delivered in
-  relative order (see [Delivering](delivering.md#per-key-ordering)).
+  either. Messages sharing a non-null `partition_key` are never claimed
+  concurrently, and are claimed oldest-id-first among committed rows (see
+  [Delivering](delivering.md#per-key-ordering) for exactly what that does
+  and does not promise).
 - **A pluggable delivery side** - implement one `async def send()` and
   you're not tied to any broker.
 
@@ -44,9 +46,11 @@ Requires Python `>=3.12` and Postgres 16 or newer - the test suite runs
 against Postgres 16, 17, and 18 in CI. `SQLAlchemy[asyncio]`, `asyncpg`, and
 `pydantic` come along as dependencies.
 
-Everything shown in these docs is importable from the root `outbox` package;
-that root surface is the public API the [versioning policy](versioning.md)
-covers.
+Everything shown in these docs is importable from the root `outbox` package,
+and that root surface is the public API the [versioning policy](versioning.md)
+covers. The two exceptions are the schema helpers described in
+[Schema](schema.md), which are imported from their own modules:
+`outbox.migrations.ddl()` and `outbox.schemas.metadata`.
 
 ## Where to go next
 

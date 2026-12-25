@@ -30,6 +30,7 @@ writer = OutboxWriter()  # stateless, safe to share/reuse
 
 async def create_order(session: AsyncSession, order: Order) -> None:
     session.add(order)  # the caller's own domain write
+    await session.flush()  # populate order.id if the database generates it
     await writer.enqueue(
         session,
         OutboxMessage(

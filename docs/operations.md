@@ -5,8 +5,8 @@
 Delivered and dead-lettered rows are kept, not deleted immediately - status
 transitions to `delivered`/`dead_letter` and the row sits there for whatever
 retention window you want (a day to a month is typical; 7 days is a
-reasonable default). This costs nothing on the claim path: the only index
-the claim query uses is scoped to `WHERE status = 'pending'`.
+reasonable default). This costs nothing on the claim path: no index the
+claim query uses covers `delivered` or `dead_letter` rows.
 
 Purging is intentionally **not** a library API - it's a one-line query
 against a public schema, on whatever schedule you already run periodic jobs:
@@ -114,8 +114,8 @@ logging.getLogger("outbox.relay.dispatcher").setLevel(logging.DEBUG)
 ## Monitoring
 
 Three queries cover the health of an outbox; run them from whatever metrics
-poller you already have (all three are cheap - the first two are satisfied by
-the shipped partial indexes):
+poller you already have (all three are cheap - the first is satisfied by the shipped partial
+indexes, and the second scans only `pending` rows):
 
 ```sql
 -- Backlog depth: how many messages are eligible for delivery right now.
@@ -124,9 +124,12 @@ WHERE status = 'pending' AND available_at <= now();
 
 -- Oldest-pending age: your actual delivery lag. This is the number to put
 -- an SLO on - depth alone can look fine while one row sits stuck for hours.
-SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(available_at)), 0) AS lag_seconds
+-- Measured from created_at with no available_at filter on purpose: every
+-- failed attempt pushes available_at forward, so a row that keeps retrying
+-- would otherwise look seconds old, or drop out of the query, for hours.
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0) AS lag_seconds
 FROM outbox_message
-WHERE status = 'pending' AND available_at <= now();
+WHERE status = 'pending';
 
 -- Dead letters: should be zero; alert when it isn't. Each one is a message
 -- that exhausted max_attempts and is parked until you intervene.
@@ -154,3 +157,11 @@ lease expires, then get reclaimed and redelivered - by another worker if one
 is running, or by the same one after restart. The cost of a mid-flight
 shutdown is one burned attempt and up to `lease_duration` of extra latency
 for those rows, never a lost message.
+
+One exception to "redelivered": a row that was on its final attempt when the
+shutdown interrupted it has no attempts left, so the reclaim pass
+dead-letters it (with `last_error` set to `lease expired after N attempts`)
+instead of returning it to `pending`. The message is still not lost, but it
+waits for a [manual requeue](#recovering-dead-lettered-rows). With
+`max_attempts=1` every interrupted send ends up there, so leave headroom in
+`max_attempts` if you deploy often.

@@ -6,8 +6,8 @@ docstrings in the source, the source is canonical.
 
 Scope: every symbol exported from the root `outbox` package (`outbox.__all__`,
 enforced by `tests/test_public_api.py`), grouped the way `src/outbox/__init__.py`
-groups them, plus the `outbox.migrations` entry points documented in the
-README. Internal helpers (`outbox.relay.claim`, `outbox.relay.outcomes`,
+groups them, plus the `outbox.migrations` entry points documented in
+[Schema](schema.md). Internal helpers (`outbox.relay.claim`, `outbox.relay.outcomes`,
 `outbox.relay._sql`) are not covered - see [Versioning](versioning.md) for
 what "public" means here.
 
@@ -421,8 +421,8 @@ transport-agnostic.
 
 ## Migrations
 
-Not part of `outbox.__all__`, but public entry points documented in the
-README and covered by the same versioning policy as the rest of the schema
+Not part of `outbox.__all__`, but public entry points documented in
+[Schema](schema.md) and covered by the same versioning policy as the rest of the schema
 surface (see [Versioning](versioning.md) and [Schema](schema.md)).
 
 ### `outbox.migrations.ddl`
