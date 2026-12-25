@@ -136,3 +136,28 @@ async def test_mark_dead_letter_is_fenced_out_by_a_stale_worker_id(
         row = (await conn.execute(select(outbox_message))).one()
     assert row.status == "claimed"
     assert row.last_error is None
+
+
+async def test_an_error_message_containing_a_nul_byte_does_not_break_the_outcome_write(
+    engine: AsyncEngine,
+    session_factory: async_sessionmaker[AsyncSession],
+    clean_outbox_table: None,
+) -> None:
+    """Verify a NUL byte in the exception text is dropped instead of failing the write."""
+    message_id = await _seed_and_claim(engine)
+
+    async with session_factory() as session, session.begin():
+        applied = await schedule_retry(
+            session,
+            message_id,
+            backoff=timedelta(seconds=1),
+            error=RuntimeError("bad\x00frame"),
+            worker_id="w1",
+        )
+
+    async with engine.begin() as conn:
+        row = (await conn.execute(select(outbox_message))).one()
+
+    assert applied is True
+    assert row.status == "pending"
+    assert row.last_error == "RuntimeError: badframe"

@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import insert, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -36,3 +36,22 @@ async def test_row_gets_defaults_when_only_required_fields_are_given(
     assert row.content_type == "application/json"
     assert row.headers == {}
     assert row.delivered_at is None
+
+
+async def test_constraint_and_index_names_match_the_table_definition(
+    engine: AsyncEngine, clean_outbox_table: None
+) -> None:
+    """Verify the shipped SQL and schemas.py name every constraint and index alike."""
+    async with engine.begin() as conn:
+        constraints = await conn.execute(
+            text("SELECT conname FROM pg_constraint WHERE conrelid = 'outbox_message'::regclass")
+        )
+        indexes = await conn.execute(
+            text("SELECT indexname FROM pg_indexes WHERE tablename = 'outbox_message'")
+        )
+        in_database = {row[0] for row in constraints} | {row[0] for row in indexes}
+
+    defined = {constraint.name for constraint in outbox_message.constraints}
+    defined |= {index.name for index in outbox_message.indexes}
+
+    assert in_database == defined

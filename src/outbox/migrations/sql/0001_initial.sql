@@ -22,7 +22,7 @@ CREATE TABLE outbox_message (
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- The only index the claim query needs. (available_at, id) matches the claim
+-- The index the claim query scans. (available_at, id) matches the claim
 -- query's ORDER BY exactly, so LIMIT stops after batch_size rows without a
 -- sort. Scoped to 'pending' so it stays small regardless of how many
 -- delivered/dead_letter rows accumulate between purges.

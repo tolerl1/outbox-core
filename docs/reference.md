@@ -83,7 +83,8 @@ Represents a message a caller enqueues for later delivery.
   payloads; ignored for dict payloads (always `application/json`).
 
 **`__post_init__` validation**: raises `ValueError` if `topic` is empty or
-contains only whitespace.
+contains only whitespace. Raises `TypeError` if
+`payload` is neither `bytes` nor a `dict`.
 
 ### `outbox.OutboundMessage`
 
@@ -284,7 +285,7 @@ or config files.
 ### `outbox.RetryPolicy`
 
 ```python
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class RetryPolicy:
     max_attempts: int
     base_backoff: timedelta
@@ -293,7 +294,8 @@ class RetryPolicy:
     jitter: bool = False
 ```
 
-Defines exponential backoff and dead-lettering for failed deliveries.
+Defines exponential backoff and dead-lettering for failed deliveries. Frozen:
+fields can't be reassigned after construction, so the validated limits hold.
 
 - `max_attempts` (`int`): maximum number of times to claim a message; after
   exhaustion, the message is dead-lettered (must be `>= 1`).

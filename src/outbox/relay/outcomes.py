@@ -20,8 +20,12 @@ def _format_error(error: Exception) -> str:
 
     The exception type is kept (it's the most searchable part); the message is
     truncated. Note this column stores whatever the provider's exception says —
-    see the README's retention section on keeping secrets out of provider error
-    messages.
+    see "Retention and purging" in docs/operations.md on keeping secrets out
+    of provider error messages.
+
+    NUL bytes are dropped: Postgres text can't store them, so one in an
+    exception message would fail the outcome write and leave the row claimed
+    until its lease expired, losing the real error.
 
     Args:
         error (Exception): the exception to format
@@ -29,7 +33,7 @@ def _format_error(error: Exception) -> str:
     Returns:
         str: formatted error message, truncated to _ERROR_MESSAGE_MAX_LENGTH
     """
-    return f"{type(error).__name__}: {error}"[:_ERROR_MESSAGE_MAX_LENGTH]
+    return f"{type(error).__name__}: {error}".replace("\x00", "")[:_ERROR_MESSAGE_MAX_LENGTH]
 
 
 def _fenced(message_id: int, worker_id: str):

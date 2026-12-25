@@ -8,9 +8,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class RetryPolicy:
     """Define exponential backoff and dead-lettering for failed deliveries.
+
+    Frozen: the limits are validated once at construction, and a RelayConfig
+    holding this policy is itself immutable.
 
     Attributes:
         max_attempts (int): maximum number of times to claim a message; after

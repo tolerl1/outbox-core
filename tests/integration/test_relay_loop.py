@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from outbox.config import RelayConfig
 from outbox.providers.in_memory import InMemoryProvider
+from outbox.relay.claim import reclaim_expired_leases
 from outbox.relay.dispatcher import Relay
 from outbox.retry import RetryPolicy
 from outbox.schemas import outbox_message
@@ -350,3 +351,49 @@ async def test_topics_filter_only_claims_matching_topics(
 
     assert result.claimed == 1
     assert [m.topic for m in provider.sent] == ["orders.shipped"]
+
+
+async def test_a_send_that_outlives_its_final_lease_is_reported_as_sent_but_dead_lettered(
+    session_factory: async_sessionmaker[AsyncSession],
+    engine: AsyncEngine,
+    clean_outbox_table: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify the fenced-out warning says the message went out when it did.
+
+    On the last allowed attempt, a send slower than the lease lets another
+    relay's reclaim pass dead-letter the row before the send returns. The row
+    stays dead-lettered, so the log has to say it was sent: an operator
+    requeuing it will produce a duplicate.
+    """
+    await _enqueue(session_factory, topic="t", payload=b"{}")
+
+    class OutlivesItsLeaseProvider:
+        async def send(self, message: OutboundMessage) -> None:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE outbox_message SET lease_expires_at = now() - interval '1 second'")
+                )
+                await reclaim_expired_leases(conn, max_attempts=1)
+
+    config = make_config(
+        retry_policy=RetryPolicy(
+            max_attempts=1,
+            base_backoff=timedelta(milliseconds=10),
+            max_backoff=timedelta(milliseconds=10),
+        )
+    )
+    relay = Relay(session_factory, OutlivesItsLeaseProvider(), config, worker_id="w1")
+
+    with caplog.at_level(logging.WARNING, logger="outbox.relay.dispatcher"):
+        result = await relay.poll_once()
+
+    async with engine.begin() as conn:
+        row = (await conn.execute(select(outbox_message))).one()
+
+    assert result.delivered == 1
+    assert row.status == "dead_letter"
+    warnings = [record.getMessage() for record in caplog.records]
+    assert len(warnings) == 1
+    assert "was sent" in warnings[0]
+    assert "another worker" not in warnings[0]

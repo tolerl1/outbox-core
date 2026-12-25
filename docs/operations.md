@@ -89,6 +89,13 @@ WHERE status = 'dead_letter'
   AND topic = 'orders.created';  -- always scope it: a topic, id list, or time window
 ```
 
+Before requeuing a row whose `last_error` reads `lease expired after N
+attempts`, check whether it went out. That status means the final attempt
+outlived its lease, not that the send failed: if the worker was only slow,
+the message reached the provider and the relay logged a `WARNING` saying it
+"was sent, but recording it as delivered was fenced out". Requeuing such a
+row sends a duplicate.
+
 Resetting `attempts = 0` matters - a requeued row keeps failing against
 `max_attempts` otherwise, so the first error would dead-letter it again
 immediately. Clear `worker_id` too (dead-letter rows keep it for forensics;

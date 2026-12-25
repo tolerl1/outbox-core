@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import timedelta
 
 import pytest
@@ -106,3 +107,13 @@ def test_huge_attempt_numbers_stay_capped_without_overflow() -> None:
 
     assert policy.next_backoff(attempt=500) == timedelta(seconds=30)
     assert policy.next_backoff(attempt=2000) == timedelta(seconds=30)
+
+
+def test_a_policy_cannot_be_mutated_after_validation() -> None:
+    """Verify that fields are frozen, so validated limits can't be bypassed later."""
+    policy = make_policy()
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        policy.max_attempts = 0  # type: ignore[misc]
+
+    assert policy.max_attempts == 5

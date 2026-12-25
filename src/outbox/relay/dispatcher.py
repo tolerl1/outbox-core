@@ -29,8 +29,8 @@ class Relay:
     them with leases, dispatching to a provider, and handling outcomes (deliver,
     retry, dead-letter). Owns retry/backoff/dead-lettering logic.
 
-    Purging delivered rows is not this class's responsibility; see the README
-    for the recommended purge query.
+    Purging delivered rows is not this class's responsibility; see
+    docs/operations.md for the recommended purge query.
 
     Emits stdlib logging records under this module's logger name: claims and
     deliveries at DEBUG, retries at WARNING, dead-letters at ERROR with the
@@ -267,19 +267,36 @@ class Relay:
         """Log that an outcome update was fenced out by lease reclamation.
 
         The row's outcome UPDATE didn't apply because this worker no longer
-        held the claim — another worker reclaimed the expired lease and
-        already handled it. Local outcome counters still count this message
-        as `outcome` (what this worker observed); the persisted row state
-        reflects what the other worker did.
+        held the claim: its lease expired and a reclaim pass returned the row
+        to pending (where it may since have been claimed again) or, on the
+        final attempt, dead-lettered it. Local outcome counters still count
+        this message as `outcome` (what this worker observed); the persisted
+        row keeps whatever state the reclaim left it in.
+
+        A fenced-out "delivered" is called out separately because the send
+        did succeed: the row will be delivered again if it went back to
+        pending, and a row the reclaim dead-lettered ("lease expired after N
+        attempts") has in fact reached the provider.
 
         Args:
             message_id (int): ID of the fenced-out message
             outcome (str): the outcome this worker computed
         """
+        extra = {"outbox_message_id": message_id, "outbox_worker_id": self._worker_id}
+        if outcome == "delivered":
+            logger.warning(
+                "outbox message id=%s was sent, but recording it as delivered was fenced "
+                "out: the lease expired during the send and the row was reclaimed. The "
+                "row keeps its reclaimed state, so expect a duplicate if it is retried "
+                "or requeued",
+                message_id,
+                extra=extra,
+            )
+            return
         logger.warning(
-            "outbox message id=%s outcome=%s was fenced out — lease was reclaimed "
-            "and handled by another worker",
+            "outbox message id=%s outcome=%s was fenced out: the lease expired and "
+            "the row was reclaimed, so its reclaimed state stands",
             message_id,
             outcome,
-            extra={"outbox_message_id": message_id, "outbox_worker_id": self._worker_id},
+            extra=extra,
         )

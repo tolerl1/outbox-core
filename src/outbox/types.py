@@ -36,13 +36,19 @@ class OutboxMessage:
     content_type: str | None = None
 
     def __post_init__(self) -> None:
-        """Validate that topic is a non-empty string.
+        """Validate the topic and the payload's type.
 
         Raises:
             ValueError: if topic is empty or contains only whitespace
+            TypeError: if payload is neither bytes nor a dict
         """
         if not self.topic or not self.topic.strip():
             raise ValueError("topic must be a non-empty string")
+        # Checked here, in the caller's code path, because anything else would
+        # reach the driver as a "bytes" payload and fail there with an error
+        # that doesn't name the cause. The type name is reported, never the value.
+        if not isinstance(self.payload, bytes | dict):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"payload must be bytes or a dict, not {type(self.payload).__name__}")
 
 
 @dataclass(slots=True)
@@ -60,8 +66,10 @@ class OutboundMessage:
         content_type (str): MIME type of the payload
         headers (dict[str, str]): optional headers from the outbox row
         partition_key (str | None): optional sharding key; if non-null, this
-            message was claimed only after all earlier same-key messages
-            resolved, so same-key messages reach the provider in order
+            message was claimed only after every earlier same-key row
+            (lower id) resolved; see claim_batch and
+            docs/delivering.md#per-key-ordering for what that does and does
+            not promise about delivery order
     """
 
     id: int
