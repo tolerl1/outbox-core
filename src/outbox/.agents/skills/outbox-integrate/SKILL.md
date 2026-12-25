@@ -70,6 +70,8 @@ Rules that matter here, in order of how often they get violated:
 Once at process startup (not per-request):
 
 ```python
+import asyncio
+import signal
 from datetime import timedelta
 
 from outbox import Relay, RelayConfig, RetryPolicy
@@ -81,10 +83,12 @@ config = RelayConfig(
         max_backoff=timedelta(minutes=5),
         jitter=True,
     ),
+    send_timeout=timedelta(seconds=10),
 )
 relay = Relay(session_factory, my_message_provider, config)
 
-# long-running process:
+# long-running process: stop it cleanly on SIGTERM, which costs no message an attempt
+asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, relay.stop)
 await relay.run_forever()
 # or, if you'd rather drive it from an existing scheduler/cron:
 result = await relay.poll_once()
@@ -93,8 +97,9 @@ result = await relay.poll_once()
 Size `max_attempts` and `max_backoff` to outlast a realistic transport
 outage: once they run out, the message is dead-lettered and waits for a
 manual requeue. The values above wait at most about 18 minutes in total, and
-about half that on average because `jitter=True` shortens each wait. Every
-relay on the same table should use the same `max_attempts`.
+about half that on average because `jitter=True` shortens each wait. Relays
+that share a topic should use the same `max_attempts`, and it should be at least
+2 so that one crash can't dead-letter a whole batch.
 
 `my_message_provider` is anything implementing the `outbox.MessageProvider`
 protocol - see the `outbox-new-provider` skill if one doesn't exist yet for
@@ -108,7 +113,7 @@ The `outbox_message` table must exist before any of this runs - apply
 `src/outbox/migrations/sql/0001_initial.sql` directly, or include
 `outbox.schemas.metadata` in your own Alembic `target_metadata` and autogenerate.
 Do not hand-roll a different schema - the claim query in `outbox.relay.claim`
-depends on the exact column set and on the three shipped partial indexes:
+depends on the exact column set and on the six shipped partial indexes:
 
 - `ix_outbox_pending` on `(available_at, id) WHERE status = 'pending'`, for
   claiming.
@@ -116,6 +121,12 @@ depends on the exact column set and on the three shipped partial indexes:
   for lease reclaim.
 - `ix_outbox_partition_key_blocking` on `(partition_key, id) WHERE status IN
   ('pending', 'claimed') AND partition_key IS NOT NULL`, for per-key ordering.
+- `ix_outbox_claimed_key`, unique, on `(partition_key) WHERE status = 'claimed'
+  AND partition_key IS NOT NULL`, for one claim per key.
+- `ix_outbox_pending_unkeyed` on `(available_at, id) WHERE status = 'pending' AND
+  partition_key IS NULL`, for claiming past blocked keys.
+- `ix_outbox_suspect` on `(available_at, id) WHERE status = 'pending' AND
+  lease_expiries > 0`, for messages whose lease expired before.
 
 ## Checklist for reviewing your own integration before you're done
 

@@ -29,9 +29,9 @@ weaken them:
    claims a keyed row once every earlier same-key row has resolved to
    `delivered` or `dead_letter`, claiming oldest-id-first among committed
    rows, which matches enqueue order for the common case of
-   non-overlapping same-key writers. Overlapping same-key writers and a
-   manual dead-letter requeue are the two known exceptions: either can put
-   two same-key messages in flight at once (see
+   non-overlapping same-key writers. The unique index
+   `ix_outbox_claimed_key` enforces one claim per key. Overlapping same-key
+   writers and a manual dead-letter requeue can still change the order (see
    `specs/0001-partition-key-ordering.md` and
    `docs/delivering.md#per-key-ordering`). This is a real, intentional
    narrowing of the contract, not a bug - don't "fix" the claim query to
@@ -59,8 +59,8 @@ sets a new one.
   and burn `attempts` without a real send failure.
 - **One message's failure must not cancel its siblings.** An exception that
   escapes into the dispatch `TaskGroup` cancels sends already in flight.
-- **Pool size limits concurrency.** Each in-flight outcome write borrows a
-  connection, so `dispatch_concurrency` above the pool size stalls.
+- **Pool size limits concurrency.** Each failed send borrows a connection to
+  record its outcome, so `dispatch_concurrency` above the pool size stalls.
 - **Empty is not "all".** An empty `topics` list must be rejected, never
   treated as "no filter".
 - **Every transition sets `updated_at`.** There is no trigger, and purge
@@ -81,6 +81,7 @@ sets a new one.
 | `src/outbox/relay/claim.py` | Claim query (raw SQL template) + lease reclaim / poison-message dead-lettering |
 | `src/outbox/relay/outcomes.py` | Fenced outcome writes: delivered / retry / dead-letter |
 | `src/outbox/relay/dispatcher.py` | `Relay` - poll loop, concurrency, retry orchestration, logging |
+| `src/outbox/relay/_delivered.py` | Groups delivered messages so their outcomes are written together |
 | `src/outbox/relay/_sql.py` | `seconds_interval()` - mirrors `make_interval` in the claim SQL template |
 | `src/outbox/schemas.py` | SQLAlchemy Core table - must mirror `migrations/sql/0001_initial.sql` exactly |
 | `src/outbox/migrations/` | Shipped DDL + `ddl()` helper + `python -m outbox.migrations` |
@@ -152,19 +153,24 @@ other `src/` change.
 - **`attempts` increments at claim time only** (in the claim query's
   `RETURNING`). Outcome writers must never touch it - that's the
   poison-message guard: a worker that dies mid-send still consumed an attempt.
+  The one exception is `release_unsent()`, which gives back the attempt of a
+  message that was never passed to `send()` (see `specs/0005-graceful-stop.md`).
 - **Outcome writes are fenced** (`status = 'claimed' AND worker_id = :worker_id`)
   and rely on a call-discipline invariant documented in `outcomes.py::_fenced`:
   `poll_once()` awaits all in-flight dispatches before returning, and cycles
   run serially per worker. Don't reuse the outcome helpers anywhere that
   breaks this without adding a real fencing token.
 - **No user data in SQL text.** The claim template's `.format()` only ever
-  interpolates a fixed literal clause; everything caller-supplied goes
+  interpolates fixed literal clauses; everything caller-supplied goes
   through bind parameters. Keep it that way.
 - **`enqueue()` never manages a transaction.** It inserts into the caller's
   session and returns; commit is the caller's job.
 - **`send()` is a single attempt.** The relay owns retry/backoff/dead-letter.
   Providers raise on failure; they never retry internally or swallow
   exceptions.
+- **Two claim queries, one meaning.** `_CLAIM_BY_KEY` and `_CLAIM_IN_ORDER` in
+  `claim.py` must select the same rows. Change both together;
+  `test_both_claim_queries_select_the_same_rows` compares them.
 - **Mirrored SQL helpers.** `_sql.py::seconds_interval` and the textual
   `make_interval(secs => :lease_seconds)` in `claim.py` must stay in sync
   (both files carry a comment saying so).

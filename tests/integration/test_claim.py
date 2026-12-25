@@ -479,7 +479,10 @@ async def test_a_lease_expired_older_message_keeps_blocking_until_it_resolves(
     async with engine.begin() as conn:
         # The reclaimed older row (back to 'pending') is what gets claimed
         # next - the younger row is still blocked behind it.
-        claimed = await claim_batch(conn, batch_size=10, lease_duration=LEASE, worker_id="w3")
+        # It is claimed as a suspect, because its lease expired.
+        claimed = await claim_batch(
+            conn, batch_size=10, lease_duration=LEASE, worker_id="w3", suspects=True
+        )
 
     assert [m.id for m in claimed] == [older_id]
 

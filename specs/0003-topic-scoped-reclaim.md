@@ -1,6 +1,6 @@
 # Spec 0003: Limit lease reclaim to the relay's own topics
 
-- **Status**: Draft
+- **Status**: Implemented
 - **Author(s)**: AI agent, for toler1
 - **Date**: 2026-12-25
 - **Related**: #10

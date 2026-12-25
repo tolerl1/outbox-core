@@ -12,6 +12,7 @@ CREATE TABLE outbox_message (
                          CONSTRAINT ck_outbox_message_status
                          CHECK (status IN ('pending', 'claimed', 'delivered', 'dead_letter')),
     attempts         INTEGER NOT NULL DEFAULT 0,
+    lease_expiries   INTEGER NOT NULL DEFAULT 0,
     available_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     claimed_at       TIMESTAMPTZ,
     lease_expires_at TIMESTAMPTZ,
@@ -22,7 +23,7 @@ CREATE TABLE outbox_message (
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- The only index the claim query needs. (available_at, id) matches the claim
+-- Used when many partition keys are waiting. (available_at, id) matches the claim
 -- query's ORDER BY exactly, so LIMIT stops after batch_size rows without a
 -- sort. Scoped to 'pending' so it stays small regardless of how many
 -- delivered/dead_letter rows accumulate between purges.
@@ -42,3 +43,17 @@ CREATE INDEX ix_outbox_claimed_lease ON outbox_message (lease_expires_at)
 -- partition_key IS NULL case.
 CREATE INDEX ix_outbox_partition_key_blocking ON outbox_message (partition_key, id)
     WHERE status IN ('pending', 'claimed') AND partition_key IS NOT NULL;
+
+-- Allows one claimed row per partition key. The claim query avoids the conflict
+-- in the normal case; this index makes it impossible when claims race.
+CREATE UNIQUE INDEX ix_outbox_claimed_key ON outbox_message (partition_key)
+    WHERE status = 'claimed' AND partition_key IS NOT NULL;
+
+-- Lets a claim read the oldest unkeyed rows without walking past keyed rows
+-- that are blocked behind an earlier one.
+CREATE INDEX ix_outbox_pending_unkeyed ON outbox_message (available_at, id)
+    WHERE status = 'pending' AND partition_key IS NULL;
+
+-- Finds rows whose lease expired before, which the relay sends one at a time.
+CREATE INDEX ix_outbox_suspect ON outbox_message (available_at, id)
+    WHERE status = 'pending' AND lease_expiries > 0;

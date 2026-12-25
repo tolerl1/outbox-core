@@ -1,6 +1,6 @@
 # Spec 0009: Batch delivered outcomes
 
-- **Status**: Draft
+- **Status**: Implemented
 - **Author(s)**: AI agent, for toler1
 - **Date**: 2026-12-25
 - **Related**: spec 0004, #10

@@ -1,6 +1,6 @@
 # Spec 0002: Enforce one in-flight claim per partition key
 
-- **Status**: Draft
+- **Status**: Implemented
 - **Author(s)**: AI agent, for toler1
 - **Date**: 2026-12-25
 - **Related**: spec 0001, #10

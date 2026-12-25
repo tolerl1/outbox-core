@@ -17,6 +17,7 @@ def test_root_package_exports_the_full_public_api() -> None:
         "MessageProvider",
         "InMemoryProvider",
         "OutboxError",
+        "PermanentDeliveryError",
         "PayloadTooLargeError",
     }
 

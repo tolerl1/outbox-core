@@ -74,5 +74,5 @@ async def test_the_sqlalchemy_table_matches_the_shipped_migration(engine: AsyncE
         from_sql = await _describe_schema(conn, "public")
 
     assert from_sql["columns"]
-    assert len(from_sql["indexes"]) == 4
+    assert len(from_sql["indexes"]) == 7
     assert from_metadata == from_sql

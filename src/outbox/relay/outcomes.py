@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import cast
 
@@ -32,8 +33,8 @@ def _format_error(error: Exception) -> str:
     return f"{type(error).__name__}: {error}"[:_ERROR_MESSAGE_MAX_LENGTH]
 
 
-def _fenced(message_id: int, worker_id: str):
-    """Build an UPDATE statement that only applies if the row is still claimed.
+def _fenced(message_ids: Sequence[int], worker_id: str):
+    """Build an UPDATE statement that only applies to rows that are still claimed.
 
     Fencing prevents a stale worker whose lease was reclaimed from clobbering
     whatever the new claimant has done to the row since.
@@ -50,7 +51,7 @@ def _fenced(message_id: int, worker_id: str):
     auto-generated ID guarantees this.
 
     Args:
-        message_id (int): ID of the message to fence
+        message_ids (Sequence[int]): IDs of the messages to fence
         worker_id (str): expected worker ID that must hold the claim
 
     Returns:
@@ -59,7 +60,7 @@ def _fenced(message_id: int, worker_id: str):
     return (
         update(outbox_message)
         .where(
-            outbox_message.c.id == message_id,
+            outbox_message.c.id.in_(message_ids),
             outbox_message.c.status == MessageStatus.CLAIMED.value,
             outbox_message.c.worker_id == worker_id,
         )
@@ -82,7 +83,7 @@ async def mark_delivered(session: AsyncSession, message_id: int, *, worker_id: s
     Returns:
         bool: True if the update applied, False if fenced out
     """
-    stmt = _fenced(message_id, worker_id).values(
+    stmt = _fenced([message_id], worker_id).values(
         status=MessageStatus.DELIVERED.value,
         delivered_at=func.now(),
         claimed_at=None,
@@ -91,6 +92,66 @@ async def mark_delivered(session: AsyncSession, message_id: int, *, worker_id: s
     )
     result = cast("CursorResult[None]", await session.execute(stmt))
     return result.rowcount > 0
+
+
+async def mark_delivered_batch(
+    session: AsyncSession, message_ids: Sequence[int], *, worker_id: str
+) -> set[int]:
+    """Mark several claimed messages as delivered in one statement.
+
+    Fenced per row like mark_delivered.
+
+    Args:
+        session (AsyncSession): database session to execute through
+        message_ids (Sequence[int]): IDs of the messages to mark delivered
+        worker_id (str): ID of the worker that claimed these messages
+
+    Returns:
+        set[int]: IDs the update applied to; the others were fenced out
+    """
+    stmt = (
+        _fenced(message_ids, worker_id)
+        .values(
+            status=MessageStatus.DELIVERED.value,
+            delivered_at=func.now(),
+            claimed_at=None,
+            lease_expires_at=None,
+            worker_id=None,
+        )
+        .returning(outbox_message.c.id)
+    )
+    return set((await session.scalars(stmt)).all())
+
+
+async def release_unsent(
+    session: AsyncSession, message_ids: Sequence[int], *, worker_id: str
+) -> set[int]:
+    """Return claimed messages to pending and give back the attempt their claim used.
+
+    Only for messages that were never passed to send(). The claim-time attempt
+    exists to catch a message that kills its worker, and a message nobody tried
+    to send can't have done that. Fenced per row like mark_delivered.
+
+    Args:
+        session (AsyncSession): database session to execute through
+        message_ids (Sequence[int]): IDs of the unsent messages
+        worker_id (str): ID of the worker that claimed these messages
+
+    Returns:
+        set[int]: IDs that were released; the others were fenced out
+    """
+    stmt = (
+        _fenced(message_ids, worker_id)
+        .values(
+            status=MessageStatus.PENDING.value,
+            attempts=outbox_message.c.attempts - 1,
+            claimed_at=None,
+            lease_expires_at=None,
+            worker_id=None,
+        )
+        .returning(outbox_message.c.id)
+    )
+    return set((await session.scalars(stmt)).all())
 
 
 async def schedule_retry(
@@ -116,13 +177,15 @@ async def schedule_retry(
     Returns:
         bool: True if the update applied, False if fenced out
     """
-    stmt = _fenced(message_id, worker_id).values(
+    stmt = _fenced([message_id], worker_id).values(
         status=MessageStatus.PENDING.value,
         available_at=func.now() + seconds_interval(backoff),
         claimed_at=None,
         lease_expires_at=None,
         worker_id=None,
         last_error=_format_error(error),
+        # A recorded failure proves the worker survived this message.
+        lease_expiries=0,
     )
     result = cast("CursorResult[None]", await session.execute(stmt))
     return result.rowcount > 0
@@ -148,7 +211,7 @@ async def mark_dead_letter(
     Returns:
         bool: True if the update applied, False if fenced out
     """
-    stmt = _fenced(message_id, worker_id).values(
+    stmt = _fenced([message_id], worker_id).values(
         status=MessageStatus.DEAD_LETTER.value,
         claimed_at=None,
         lease_expires_at=None,

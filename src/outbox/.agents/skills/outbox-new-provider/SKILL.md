@@ -46,11 +46,21 @@ dict payloads).
    the same shape of bug as the dual-write problem the library exists to fix,
    just relocated into the provider instead of the caller.
 
-3. **Bound every send with a timeout well below the relay's
-   `lease_duration`, and raise when it expires.** The relay sets no timeout of
-   its own: a `send()` that never returns stalls that relay's whole poll loop
-   without logging anything. Use the client's own timeout setting, or wrap the
-   call in `asyncio.timeout()`.
+3. **Let the relay cancel you, and set a client timeout.** The relay cancels a
+   `send()` that exceeds `RelayConfig.send_timeout` or runs close to the end of
+   its lease. Never swallow `asyncio.CancelledError`, and never block the event
+   loop with a synchronous client: the relay can't stop either. Set the client's
+   own timeout a little shorter, so its more specific error is what gets
+   recorded.
+
+## Permanent failures
+
+Raise `outbox.PermanentDeliveryError` when sending the same message again can
+never succeed: the transport rejects its format, or its destination doesn't
+exist. The relay dead-letters it at once instead of retrying. Keep the original
+error with `raise PermanentDeliveryError("...") from error`. Never raise it for
+network, authentication, or throttling errors, because an outage would then
+dead-letter the whole backlog.
 
 `send()` must be `async def`. `isinstance(provider, MessageProvider)` only
 checks that a `send` attribute exists, so a synchronous one passes that check,
@@ -61,8 +71,8 @@ then sends the message on every attempt and still ends up dead-lettered.
 If the transport has a hard message-size limit (Azure Storage Queue: ~64KB
 base64-encoded; SQS: 256KB; etc.), check `len(message.payload)` and raise
 `outbox.errors.PayloadTooLargeError` rather than silently truncating,
-compressing without the consumer's knowledge, or dropping the message. The
-relay retries this error like any other, then dead-letters the message. There
+compressing without the consumer's knowledge, or dropping the message. It
+is a `PermanentDeliveryError`, so the message is dead-lettered at once. There
 is no size limit enforced by the core library - it's
 transport-agnostic, so this check belongs in the provider, not upstream.
 

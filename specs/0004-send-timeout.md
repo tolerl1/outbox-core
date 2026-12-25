@@ -1,6 +1,6 @@
 # Spec 0004: Bound each send by a timeout and the lease
 
-- **Status**: Draft
+- **Status**: Implemented
 - **Author(s)**: AI agent, for toler1
 - **Date**: 2026-12-25
 - **Related**: spec 0002, spec 0005, #10

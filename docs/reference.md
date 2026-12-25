@@ -153,6 +153,7 @@ class RelayCycleResult:
     failed: int
     dead_lettered: int
     duration: timedelta
+    released: int = 0
 ```
 
 Summarizes results from one `Relay.poll_once()` cycle.
@@ -160,10 +161,13 @@ Summarizes results from one `Relay.poll_once()` cycle.
 - `claimed` (`int`): number of pending messages claimed in this cycle.
 - `delivered` (`int`): number of messages successfully delivered.
 - `failed` (`int`): number of messages that failed but will be retried.
-- `dead_lettered` (`int`): number of messages abandoned after max attempts.
+- `dead_lettered` (`int`): number of messages abandoned, after max
+  attempts or a permanent error.
 - `duration` (`timedelta`): wall-clock time spent in `poll_once()`.
+- `released` (`int`, default `0`): number of messages returned to pending
+  without being sent, because the relay was stopping or the lease had run out.
 
-No fields have defaults; no `__post_init__` validation.
+No `__post_init__` validation.
 
 ## Relay
 
@@ -213,7 +217,9 @@ Runs one poll, claim, and dispatch cycle.
 
 Reclaims expired leases, claims a batch of pending messages, and dispatches
 them concurrently to the provider, handling outcomes (deliver, retry,
-dead-letter) for each one.
+dead-letter) for each one. A message whose lease expired before is claimed and
+sent alone, since it may have killed its worker. Does nothing once `stop()` was
+called.
 
 - **Returns**: `RelayCycleResult` - counts and timing for the cycle.
 
@@ -223,12 +229,26 @@ dead-letter) for each one.
 async def run_forever(self) -> None
 ```
 
-Runs `poll_once()` in a loop with automatic resilience and backpressure.
+Runs `poll_once()` in a loop until `stop()` is called.
 
 Catches exceptions from `poll_once()` and sleeps before retrying. Skips sleep
 when a full batch is claimed (backlog still being drained) or when a keyed
-message was delivered (its key's next message may now be claimable). A failed
-keyed message doesn't skip the sleep.
+message was delivered (its key's next message may now be claimable), and while
+messages whose lease expired before are being sent one at a time. A failed keyed
+message doesn't skip the sleep.
+
+#### `stop`
+
+```python
+def stop(self) -> None
+```
+
+Asks the relay to stop, for good, without costing any message an attempt.
+
+Sends in progress finish and are recorded. Claimed messages that weren't sent
+yet go back to pending with their attempt given back. `run_forever()` then
+returns. Safe to call more than once, and from a signal handler installed with
+`loop.add_signal_handler()`; not safe from another thread.
 
 ### `outbox.RelayConfig`
 
@@ -240,6 +260,7 @@ class RelayConfig(BaseModel):
     batch_size: int = 100
     lease_duration: timedelta = timedelta(seconds=30)
     dispatch_concurrency: int = 1
+    send_timeout: timedelta | None = None
 ```
 
 Configures relay polling, batching, concurrency, and backoff. A pydantic
@@ -254,22 +275,27 @@ or config files.
   claims all topics, empty list is rejected as a config plumbing bug.
 - `poll_interval` (`timedelta`, default `timedelta(seconds=5)`): sleep
   between consecutive `poll_once()` cycles in `run_forever()`; skipped after
-  a cycle that claimed a full batch or delivered a keyed message.
+  a cycle that claimed a full batch, delivered a keyed message, or sent a
+  message whose lease expired before.
 - `batch_size` (`int`, default `100`): maximum number of messages to claim
   per cycle.
 - `lease_duration` (`timedelta`, default `timedelta(seconds=30)`): duration a
   worker holds a claimed message; clock starts at claim time for the whole
   batch; size against `batch_size / dispatch_concurrency × p99 send latency`
-  with headroom - expiry mid-dispatch causes tail messages to be reclaimed by
-  other workers and redelivered, burning attempts without real failure.
+  with headroom - when it runs out mid-batch, the messages not sent yet go back
+  to pending and are claimed again.
 - `dispatch_concurrency` (`int`, default `1`): maximum number of claimed
   messages delivered to the provider concurrently per poll cycle; `1`
   (default) dispatches sequentially; raise to overlap provider round-trips
   within a cycle; no ordering is guaranteed either way across different or
   absent partition keys, though same-key messages are never claimed
   concurrently regardless of this setting (see
-  [Delivering](delivering.md#per-key-ordering)); each in-flight outcome
-  write borrows a pool connection.
+  [Delivering](delivering.md#per-key-ordering)); each failed send
+  borrows a pool connection to record its outcome.
+- `send_timeout` (`timedelta | None`, default `None`): longest a single
+  `send()` may take; a send that runs out of time fails with `TimeoutError` and
+  is retried like any other failure. `None` limits it only by what is left of the
+  lease, so one hung send can use up the whole batch's time.
 
 **Validation rules**:
 
@@ -281,6 +307,8 @@ or config files.
 - `dispatch_concurrency` must be `>= 1` - otherwise raises `ValueError`.
 - `lease_duration` must be strictly greater than `poll_interval` (model-level
   validator, runs after field validation) - otherwise raises `ValueError`.
+- `send_timeout`, when set, must be positive and less than `lease_duration` -
+  otherwise raises `ValueError`.
 
 ### `outbox.RetryPolicy`
 
@@ -370,7 +398,9 @@ Sends a message to the transport.
 - **Raises**:
     - `outbox.errors.PayloadTooLargeError` - if the payload exceeds what the
       transport can carry.
-    - `Exception` - any transport-specific failure; the Relay will retry or
+    - `outbox.PermanentDeliveryError` - if sending the same message again can't
+      succeed; the Relay dead-letters it at once.
+    - `Exception` - any other transport-specific failure; the Relay will retry or
       dead-letter based on its retry policy.
 
 ### `outbox.InMemoryProvider`
@@ -410,10 +440,20 @@ class OutboxError(Exception): ...
 
 Base class for all errors raised by this library.
 
+### `outbox.PermanentDeliveryError`
+
+```python
+class PermanentDeliveryError(OutboxError): ...
+```
+
+Raised by a provider when sending the same message again can't succeed. The
+relay dead-letters the message at once instead of retrying it. Don't raise it for
+anything that can recover by itself, such as network or authentication errors.
+
 ### `outbox.PayloadTooLargeError`
 
 ```python
-class PayloadTooLargeError(OutboxError): ...
+class PayloadTooLargeError(PermanentDeliveryError): ...
 ```
 
 Raised when a payload exceeds the transport's size limit. Providers raise

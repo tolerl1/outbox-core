@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -296,6 +297,11 @@ async def test_an_outcome_write_failure_does_not_abandon_the_rest_of_the_batch(
     for _ in range(3):
         await _enqueue(session_factory, topic="t", payload=b"{}")
 
+    async def mark_delivered_batch_that_fails(
+        session: AsyncSession, message_ids: Sequence[int], *, worker_id: str
+    ) -> set[int]:
+        raise RuntimeError("simulated DB blip on the batched write")
+
     real_mark_delivered = dispatcher_module.mark_delivered
     calls = 0
 
@@ -308,6 +314,7 @@ async def test_an_outcome_write_failure_does_not_abandon_the_rest_of_the_batch(
             raise RuntimeError("simulated DB blip on outcome write")
         return await real_mark_delivered(session, message_id, worker_id=worker_id)
 
+    monkeypatch.setattr(dispatcher_module, "mark_delivered_batch", mark_delivered_batch_that_fails)
     monkeypatch.setattr(dispatcher_module, "mark_delivered", mark_delivered_with_one_blip)
 
     # Overlapping sends (50ms each) so a propagating failure would provably
