@@ -21,15 +21,15 @@ class RelayConfig(BaseModel):
             empty list is rejected as a config plumbing bug
         poll_interval (timedelta): sleep between consecutive poll_once()
             cycles in run_forever(); skipped after a cycle that claimed a full
-            batch or delivered a keyed message (default 5 seconds)
+            batch, delivered a keyed message, or sent a message whose lease
+            expired before (default 5 seconds)
         batch_size (int): maximum number of messages to claim per cycle
             (default 100)
         lease_duration (timedelta): duration a worker holds a claimed message;
             clock starts at claim time for the whole batch; size against
             batch_size / dispatch_concurrency x p99 send latency with
-            headroom; expiry mid-dispatch causes tail messages to be reclaimed
-            by other workers and redelivered, burning attempts without real
-            failure (default 30 seconds)
+            headroom; when it runs out mid-batch, the messages not sent yet go
+            back to pending and are claimed again (default 30 seconds)
         dispatch_concurrency (int): maximum number of claimed messages delivered
             to the provider concurrently per poll cycle; 1 (default) dispatches
             sequentially; raise to overlap provider round-trips within a cycle;
@@ -37,7 +37,12 @@ class RelayConfig(BaseModel):
             partition keys, though same-key messages are never claimed
             concurrently regardless of this setting (see claim_batch), so
             raising it doesn't parallelize a single key's throughput; each
-            in-flight outcome write borrows a pool connection
+            failed send borrows a pool connection to record its outcome
+        send_timeout (timedelta | None): longest a single send() may take;
+            a send that runs out of time fails with TimeoutError and is retried
+            like any other failure; None (default) limits it only by what is
+            left of the lease, so one hung send can use up the whole batch's
+            time
     """
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
@@ -48,6 +53,7 @@ class RelayConfig(BaseModel):
     batch_size: int = 100
     lease_duration: timedelta = timedelta(seconds=30)
     dispatch_concurrency: int = 1
+    send_timeout: timedelta | None = None
 
     @field_validator("topics")
     @classmethod
@@ -133,4 +139,22 @@ class RelayConfig(BaseModel):
         """
         if self.lease_duration <= self.poll_interval:
             raise ValueError("lease_duration must be greater than poll_interval")
+        return self
+
+    @model_validator(mode="after")
+    def _send_timeout_must_fit_in_the_lease(self) -> RelayConfig:
+        """Enforce that send_timeout, when set, is positive and below lease_duration.
+
+        Returns:
+            RelayConfig: self unchanged
+
+        Raises:
+            ValueError: if send_timeout <= 0 or send_timeout >= lease_duration
+        """
+        if self.send_timeout is None:
+            return self
+        if self.send_timeout <= timedelta(0):
+            raise ValueError("send_timeout must be positive")
+        if self.send_timeout >= self.lease_duration:
+            raise ValueError("send_timeout must be less than lease_duration")
         return self

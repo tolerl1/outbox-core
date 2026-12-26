@@ -115,3 +115,11 @@ tests can refer to them. Each entry has the question, the options, the answer, a
 **Options:** `schemas.py`; or the SQL.
 
 **Answer (2026-12-25, agent's call, for review):** `schemas.py`, to `outbox_message_pkey`. The SQL is the shipped artifact, and nothing is on PyPI yet.
+
+## D-015: One implementation PR for specs 0002 to 0009
+
+**Question:** Build the eight accepted specs in one PR, or one each?
+
+**Options:** Eight PRs; or one.
+
+**Answer (2026-12-25, agent's call, for review):** One. They change the same claim query, dispatch loop, and schema file, so separate PRs would each rewrite the last one.

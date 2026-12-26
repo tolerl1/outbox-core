@@ -91,6 +91,7 @@ outbox_message = Table(
         server_default=MessageStatus.PENDING.value,
     ),
     Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("lease_expiries", Integer, nullable=False, server_default="0"),
     Column("available_at", TIMESTAMP(timezone=True), nullable=False, server_default=text("now()")),
     Column("claimed_at", TIMESTAMP(timezone=True), nullable=True),
     Column("lease_expires_at", TIMESTAMP(timezone=True), nullable=True),
@@ -127,5 +128,35 @@ Index(
     postgresql_where=(
         outbox_message.c.status.in_([MessageStatus.PENDING.value, MessageStatus.CLAIMED.value])
         & outbox_message.c.partition_key.is_not(None)
+    ),
+)
+
+Index(
+    "ix_outbox_claimed_key",
+    outbox_message.c.partition_key,
+    unique=True,
+    postgresql_where=(
+        (outbox_message.c.status == MessageStatus.CLAIMED.value)
+        & outbox_message.c.partition_key.is_not(None)
+    ),
+)
+
+Index(
+    "ix_outbox_pending_unkeyed",
+    outbox_message.c.available_at,
+    outbox_message.c.id,
+    postgresql_where=(
+        (outbox_message.c.status == MessageStatus.PENDING.value)
+        & outbox_message.c.partition_key.is_(None)
+    ),
+)
+
+Index(
+    "ix_outbox_suspect",
+    outbox_message.c.available_at,
+    outbox_message.c.id,
+    postgresql_where=(
+        (outbox_message.c.status == MessageStatus.PENDING.value)
+        & (outbox_message.c.lease_expiries > 0)
     ),
 )

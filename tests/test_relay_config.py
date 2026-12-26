@@ -69,3 +69,22 @@ def test_accepts_none_and_non_empty_topics() -> None:
     """Verify that topics can be None or a non-empty list."""
     assert RelayConfig(retry_policy=make_retry_policy(), topics=None).topics is None
     assert RelayConfig(retry_policy=make_retry_policy(), topics=["a"]).topics == ["a"]
+
+
+@pytest.mark.parametrize("seconds", [-1, 0, 30, 31])
+def test_rejects_a_send_timeout_that_does_not_fit_in_the_lease(seconds: int) -> None:
+    """Verify that send_timeout must be positive and shorter than lease_duration."""
+    with pytest.raises(ValidationError, match="send_timeout"):
+        RelayConfig(
+            retry_policy=make_retry_policy(),
+            lease_duration=timedelta(seconds=30),
+            send_timeout=timedelta(seconds=seconds),
+        )
+
+
+def test_accepts_a_send_timeout_shorter_than_the_lease() -> None:
+    """Verify that a valid send_timeout is kept, and that it is off by default."""
+    config = RelayConfig(retry_policy=make_retry_policy(), send_timeout=timedelta(seconds=5))
+
+    assert config.send_timeout == timedelta(seconds=5)
+    assert RelayConfig(retry_policy=make_retry_policy()).send_timeout is None

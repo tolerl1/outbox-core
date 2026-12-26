@@ -8,7 +8,7 @@ delivers them asynchronously to a pluggable MessageProvider.
 from __future__ import annotations
 
 from outbox.config import RelayConfig
-from outbox.errors import OutboxError, PayloadTooLargeError
+from outbox.errors import OutboxError, PayloadTooLargeError, PermanentDeliveryError
 from outbox.providers.in_memory import InMemoryProvider
 from outbox.providers.protocol import MessageProvider
 from outbox.relay.dispatcher import Relay
@@ -30,5 +30,6 @@ __all__ = [  # noqa: RUF022
     "MessageProvider",
     "InMemoryProvider",
     "OutboxError",
+    "PermanentDeliveryError",
     "PayloadTooLargeError",
 ]

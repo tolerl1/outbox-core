@@ -14,7 +14,8 @@ class MessageProvider(Protocol):
     Implementations send a single message to their underlying transport.
     The Relay owns retry/backoff/dead-lettering logic, so send() must be a
     single attempt that raises on failure — do not implement retry loops or
-    swallow transport exceptions in the provider.
+    swallow transport exceptions in the provider. The Relay cancels a send that
+    outlives its time limit, so don't swallow CancelledError either.
     """
 
     async def send(self, message: OutboundMessage) -> None:
@@ -26,7 +27,9 @@ class MessageProvider(Protocol):
         Raises:
             outbox.errors.PayloadTooLargeError: if the payload exceeds what
                 the transport can carry
-            Exception: any transport-specific failure; the Relay will retry
+            outbox.errors.PermanentDeliveryError: if sending the same message
+                again can't succeed; the Relay dead-letters it at once
+            Exception: any other transport-specific failure; the Relay will retry
                 or dead-letter based on its retry policy
         """
         ...

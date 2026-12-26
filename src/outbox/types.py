@@ -127,8 +127,11 @@ class RelayCycleResult:
         claimed (int): number of pending messages claimed in this cycle
         delivered (int): number of messages successfully delivered
         failed (int): number of messages that failed but will be retried
-        dead_lettered (int): number of messages abandoned after max attempts
+        dead_lettered (int): number of messages abandoned, after max attempts or
+            a permanent error
         duration (timedelta): wall-clock time spent in poll_once()
+        released (int): number of messages returned to pending without being
+            sent, because the relay was stopping or the lease had run out
     """
 
     claimed: int
@@ -136,3 +139,4 @@ class RelayCycleResult:
     failed: int
     dead_lettered: int
     duration: timedelta
+    released: int = 0

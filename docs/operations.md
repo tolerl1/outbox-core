@@ -29,7 +29,7 @@ column as sensitive in dashboards and log shipping.
 
 ## Purging at scale: an optional index
 
-The purge query above has no dedicated index behind it: none of the three
+The purge query above has no dedicated index behind it: none of the
 shipped indexes (see [Schema](schema.md#what-ships)) cover `delivered`/
 `dead_letter` rows - `ix_outbox_pending` is explicitly scoped to
 `WHERE status = 'pending'` and is a no-op for anything else. That's
@@ -85,6 +85,7 @@ is deliberately not a library API:
 UPDATE outbox_message
 SET status = 'pending',
     attempts = 0,
+    lease_expiries = 0,
     available_at = now(),
     worker_id = NULL,
     last_error = NULL,
@@ -95,7 +96,8 @@ WHERE status = 'dead_letter'
 
 Resetting `attempts = 0` matters - a requeued row keeps failing against
 `max_attempts` otherwise, so the first error would dead-letter it again
-immediately. Clear `worker_id` too (dead-letter rows keep it for forensics;
+immediately. Reset `lease_expiries` so the
+message goes back into normal batches. Clear `worker_id` too (dead-letter rows keep it for forensics;
 a pending row shouldn't carry one). And requeue *after* the underlying cause
 is fixed, not before: consumers should already tolerate redelivery (delivery
 is at-least-once), but re-running a poisoned batch straight back into a
@@ -108,7 +110,8 @@ The relay logs through the stdlib `logging` module, under the
 at `WARNING`, dead-letters at `ERROR` (with the triggering exception
 attached). Expired leases are logged too: at `WARNING` when the message goes
 back to `pending`, and at `ERROR` when it is dead-lettered. Those have no
-exception to attach, and `RelayCycleResult` doesn't count them. Attach a handler, or a logging→OTel/metrics bridge, to wire this
+exception to attach, and `RelayCycleResult` doesn't count them. Running out of
+lease before a batch is sent logs a `WARNING`. Attach a handler, or a logging→OTel/metrics bridge, to wire this
 into whatever stack you already use:
 
 ```python
@@ -142,7 +145,7 @@ SELECT COALESCE(EXTRACT(EPOCH FROM now() - LEAST(
 SELECT count(*) FROM outbox_message WHERE status = 'pending' AND attempts > 0;
 
 -- Expired claims: should return to zero within a poll or two. If it doesn't,
--- no relay is polling, or every one is stuck in a send.
+-- no relay is polling for those topics, or every one is stuck in a send.
 SELECT count(*) FROM outbox_message
 WHERE status = 'claimed' AND lease_expires_at < now();
 
@@ -171,20 +174,39 @@ double-claiming or blocking. Each `Relay` needs a distinct `worker_id`; the
 auto-generated default guarantees that, so only pass your own (e.g. pod name)
 if you want recognizable IDs in logs and dead-letter rows.
 
-To shut down cleanly, cancel the task running `run_forever()` (asyncio
-cancellation - the usual SIGTERM handler pattern). Cancellation is safe at
-any point: the loop catches `Exception`, not `BaseException`, so it
-propagates immediately, and any rows still claimed simply sit until their
-lease expires, then get reclaimed and redelivered - by another worker if one
-is running, or by the same one after restart. A mid-flight shutdown costs
-every unfinished row in the batch, sent or not, one attempt and up to
-`lease_duration` of extra latency. Later messages with the same partition key
-wait too.
+To shut down cleanly, call `relay.stop()`. Sends in progress finish and are
+recorded. Messages that were claimed but not sent go back to `pending`, with
+their attempt given back. `run_forever()` then returns. A stopped relay can't be
+started again; create a new one.
 
-A row that was on its last attempt is dead-lettered instead of redelivered,
-even if it was never sent, and waits for a
-[manual requeue](#recovering-dead-lettered-rows). A crash costs the same, so a
-message that kills the worker every time can take the rest of its batch to
-`dead_letter` with it. Leave headroom in `max_attempts`, never run with
-`max_attempts=1` if you restart relays often, and use a smaller `batch_size` to
-limit how many rows one crash affects.
+```python
+loop = asyncio.get_running_loop()
+loop.add_signal_handler(signal.SIGTERM, relay.stop)
+await relay.run_forever()
+```
+
+A stop waits for the current sends, so keep `send_timeout` shorter than the
+grace period your platform allows. Call `stop()` from the event loop's thread.
+
+Cancelling the `run_forever()` task still works, and stops at once: the loop
+catches `Exception`, not `BaseException`. It costs the same as a crash. Every
+unfinished message in the batch keeps the attempt it used and waits up to
+`lease_duration` before it is sent again, along with later messages that share
+its partition key. A message on its last attempt is dead-lettered instead and
+waits for a [manual requeue](#recovering-dead-lettered-rows). Messages already
+delivered in the last 100 ms may be sent again.
+
+## Messages that kill their worker
+
+A message can crash its worker every time, for example by running it out of
+memory. The relay can't tell which message in a batch did it, so after a crash it
+sends each unfinished message from that batch on its own, taking turns with
+normal batches. The healthy ones are delivered. The bad one uses up its attempts
+alone and is dead-lettered with `lease expired after N attempts`.
+
+This needs at least two attempts, so don't run with `max_attempts=1`. Each relay
+sends one such message at a time. To see how many are waiting:
+
+```sql
+SELECT count(*) FROM outbox_message WHERE status = 'pending' AND lease_expiries > 0;
+```

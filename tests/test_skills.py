@@ -36,7 +36,7 @@ def test_the_integrate_skill_names_every_shipped_index() -> None:
         .joinpath(".agents", "skills", "outbox-integrate", "SKILL.md")
         .read_text(encoding="utf-8")
     )
-    indexes = re.findall(r"CREATE INDEX (\w+)", ddl())
+    indexes = re.findall(r"CREATE (?:UNIQUE )?INDEX (\w+)", ddl())
 
     assert indexes
     assert [name for name in indexes if name not in skill_md] == []

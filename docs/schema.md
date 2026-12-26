@@ -22,12 +22,22 @@ be picked up like any other model in your env.
 
 ## What ships
 
-One table, `outbox_message`, and three partial indexes:
+One table, `outbox_message`, and six partial indexes. None of them covers `delivered` or
+`dead_letter` rows, so they stay small between purges:
 
 - `ix_outbox_pending` on `(available_at, id) WHERE status = 'pending'` -
-  matches the claim query's `ORDER BY` exactly, so claiming stops after
-  `batch_size` rows without a sort, and stays small no matter how many
-  delivered/dead-letter rows accumulate between purges.
+  claims in order when more than 1,000 partition keys are waiting. It matches
+  the claim query's `ORDER BY` exactly, so claiming stops after `batch_size`
+  rows without a sort.
+- `ix_outbox_pending_unkeyed` on `(available_at, id) WHERE status = 'pending'
+  AND partition_key IS NULL` - finds the oldest unkeyed rows without walking past
+  blocked keyed ones.
+- `ix_outbox_claimed_key`, unique, on `(partition_key) WHERE status = 'claimed'
+  AND partition_key IS NOT NULL` - makes a second claim on the same key
+  impossible, even when two relays race.
+- `ix_outbox_suspect` on `(available_at, id) WHERE status = 'pending' AND
+  lease_expiries > 0` - finds messages whose lease expired before, which are sent
+  one at a time.
 - `ix_outbox_claimed_lease` on `(lease_expires_at) WHERE status = 'claimed'`,
   supporting the expired-lease reclaim that runs every poll cycle.
 - `ix_outbox_partition_key_blocking` on `(partition_key, id) WHERE status IN
@@ -39,4 +49,4 @@ One table, `outbox_message`, and three partial indexes:
   and costs nothing for the common `partition_key IS NULL` case.
 
 Do not hand-roll a different schema - the claim query depends on the exact
-column set and on all three indexes.
+column set and on all six indexes.

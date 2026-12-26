@@ -19,10 +19,18 @@ looks like a successful delivery to the relay: the row gets marked
 `delivered` even though nothing was sent. That's the dual-write bug
 relocated into the provider.
 
-Bound every send with a timeout well below `lease_duration`, and raise when
-it expires. The relay sets no timeout of its own: a `send()` that never
-returns stalls that relay's whole poll loop without logging anything. Use the
-client's own timeout setting, or wrap the call in `asyncio.timeout()`.
+The relay limits every send. `RelayConfig(send_timeout=...)` caps a single
+`send()`, and no send may run past 90% of the lease. A send that runs out of
+time is cancelled, fails with `TimeoutError`, and is retried like any other
+failure. Set a client timeout in your provider as well, a little shorter, so
+that you get the client's own error. Don't swallow `asyncio.CancelledError`, and
+don't block the event loop: the relay can't stop a send that does.
+
+Raise `outbox.PermanentDeliveryError` when sending the same message again can
+never succeed, for example because the transport rejects its format. The relay
+dead-letters it at once, which also frees its partition key. Don't raise it for
+network, authentication, or throttling errors: an outage would then dead-letter
+your whole backlog.
 
 `send()` must be `async def`. `isinstance(provider, MessageProvider)` only
 checks that a `send` attribute exists, so a synchronous one passes that check,
@@ -41,8 +49,8 @@ about the order `send()` is called in.
 If the transport has a hard message-size limit, check `len(message.payload)`
 and raise `outbox.PayloadTooLargeError` rather than silently truncating - the
 core enforces no limit because it's transport-agnostic, so the check
-belongs in the provider. The relay retries this error like any other, then
-dead-letters the message.
+belongs in the provider. It is a `PermanentDeliveryError`, so the message is
+dead-lettered at once.
 
 `outbox.InMemoryProvider` is a real reference implementation, useful for
 local development and tests - sent messages land in `.sent` for assertions.
@@ -60,16 +68,17 @@ config = RelayConfig(
         max_backoff=timedelta(minutes=5),
         jitter=True,
     ),
+    send_timeout=timedelta(seconds=10),
 )
 relay = Relay(session_factory, my_provider, config)
 
-await relay.run_forever()  # long-running process
+await relay.run_forever()  # long-running process, until relay.stop()
 # or: result = await relay.poll_once()  # one cycle, e.g. from a cron job
 ```
 
 `run_forever()` sleeps for `poll_interval` between cycles, except after a
-cycle that claimed a full batch or delivered a keyed message. A single
-`poll_once()` call delivers at most one message per partition key.
+cycle that claimed a full batch, delivered a keyed message, or sent a message
+whose lease had expired before. A single `poll_once()` call delivers at most one message per partition key.
 
 ## Sizing the retry policy
 
@@ -96,19 +105,24 @@ absent partition keys, so this is safe for any such batch. Messages sharing a
 partition key are never claimed concurrently regardless of `N` (see "Per-key
 ordering" below), so raising `dispatch_concurrency` doesn't parallelize a
 single key's throughput - its throughput is bounded by its own round-trip
-latency instead (plus one poll cycle per message). Each in-flight outcome write borrows a connection from your
-engine's pool, so size the pool to at least `N`.
+latency instead (plus one poll cycle per message). Failed sends record their outcome on
+their own connection, so size the pool to at least `N`. Successful ones are
+recorded together, within about 100 ms or 50 messages. If a worker dies before
+that, those messages are sent again.
 
 **Size `lease_duration` against the whole batch, not one send.** The lease
 clock starts at claim time for every row in the batch, and dispatch works
 through the batch at `dispatch_concurrency`; budget roughly
-`batch_size / dispatch_concurrency × p99 send latency`, with headroom. A
-lease that expires mid-batch gets the tail of the batch reclaimed and
-redelivered by other workers while it's still in flight - and burns
-`attempts` toward dead-letter without a real send failure. With the defaults
-(batch 100, sequential dispatch, 30s lease) that means keeping mean send
-latency under ~300ms, or shrinking `batch_size` / raising
-`dispatch_concurrency` / extending `lease_duration` to match your transport.
+`batch_size / dispatch_concurrency × p99 send latency`, with headroom. When
+the lease runs out mid-batch, the relay stops sending, logs a `WARNING`, and
+returns the remaining messages to `pending` without costing them an attempt. The
+work isn't lost, but it is claimed again for nothing, so treat that warning as a
+sizing problem. With the defaults (batch 100, sequential dispatch, 30s lease)
+mean send latency must stay under about 270ms. Otherwise shrink `batch_size`,
+raise `dispatch_concurrency`, or extend `lease_duration`.
+
+Set `send_timeout` too. Without it, one hung send can use up the whole batch's
+time.
 
 ## Per-key ordering
 
@@ -127,15 +141,16 @@ concurrent transactions: `id` is assigned when a row is
 `INSERT`ed, not when its transaction commits, and the claim query can only
 ever see rows that have already committed. If two same-key messages are
 enqueued from overlapping transactions, whichever transaction commits first
-becomes claimable first, even if it happens to hold the higher `id`. If your
+becomes claimable first, even if it happens to hold the higher `id`. The two are
+still never claimed at the same time. If your
 consumers need a strict ordering guarantee under concurrent same-key
 writers, make sure same-key enqueues don't overlap - e.g. serialize writes
 for a given key so only one enqueuing transaction per key is ever in flight.
 
 This holds across any number of concurrent `Relay` workers/processes without
-any extra coordination on your part: it's enforced entirely by the claim
-query reading ordinary row status under read-committed semantics, no
-advisory locks or external lock service involved. Messages with a `null`
+any extra coordination on your part: the claim query reads ordinary row status,
+and a unique index allows only one claimed row per key. No advisory locks or
+external lock service are involved. Messages with a `null`
 `partition_key` (the default) are unaffected (the check is a no-op for them)
 and different keys never block each other.
 
@@ -157,20 +172,15 @@ way. It comes with the same trade-off those transports have:
   `reclaim_expired_leases` pass notices - this can take longer than an
   ordinary failure's backoff. Don't make `lease_duration` longer than the
   batch needs for this reason, but don't undersize it either (next point).
-- **Order holds only while no lease expires mid-send.** If one does, the key
-  can move on while the slow send is still running, so the earlier message can
-  arrive after later ones. A row in `dead_letter` with `lease expired after N
-  attempts` may have been delivered for the same reason.
-- **Two same-key messages can be claimed at once in two cases.** The claim
-  query only looks for *earlier* unresolved rows. If a higher `id` is claimed
-  before a lower one becomes visible, both can be in flight together. That
-  happens when same-key writers overlap (see above), and when you requeue a
-  dead-lettered message while a later one is being sent.
-- **A deep backlog on a blocked key slows every claim.** Each claim checks
-  every blocked row that is due, for all relays on the table. With 200,000 rows
-  blocked behind one key, a claim that normally takes a few milliseconds took
-  about 0.3 seconds in one test. Prefer many keys with short backlogs, and
-  monitor the [per-key backlog](operations.md#monitoring).
+- **Order can break when a send outlives its lease.** The relay cancels a send
+  before its lease ends, but a cancelled request may still reach the transport,
+  and a provider that ignores cancellation can keep sending. The key may have
+  moved on by then. A row in `dead_letter` with `lease expired after N attempts`
+  may have been delivered for the same reason.
+- **A deep backlog on a blocked key can still slow claims when many keys are
+  waiting.** Up to 1,000 waiting keys, a claim never looks at the rows behind a
+  blocked message. Above that, it walks them in order. Monitor the
+  [per-key backlog](operations.md#monitoring).
 - **`dispatch_concurrency` stops bounding a key's parallelism.** Since only
   one same-key message can be `claimed` at a time, a batch full of one key's
   messages dispatches effectively serially no matter how high
@@ -191,13 +201,15 @@ topics; if you need per-topic scoping, encode the topic into the key itself
 
 ## Topic filtering
 
-**Use the same `max_attempts` for every relay on a table.** Expired leases are
-reclaimed for the whole table, whatever `topics` a relay is limited to, and the
-relay that notices one applies its own `max_attempts`. A relay with a lower
-limit can therefore dead-letter another relay's messages early.
+`RelayConfig(topics=[...])` scopes a relay to specific topics.
 
-`RelayConfig(topics=[...])` scopes a relay to specific topics. If you shard
-relays by topic and a relay's topics are a small slice of the pending
+The filter also applies to expired leases: a relay only reclaims messages from
+its own topics. **Relays that share a topic should use the same
+`max_attempts`**, because whichever one notices an expired lease applies its own
+limit. If a topic's only relay is down, its expired messages wait until one
+serves that topic again.
+
+If you shard relays by topic and a relay's topics are a small slice of the pending
 backlog, add another partial index so its claim query doesn't rescan the
 whole hot set every poll. It helps a relay limited to a single topic:
 

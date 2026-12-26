@@ -1,6 +1,6 @@
 # Spec 0005: Graceful stop that returns unsent messages
 
-- **Status**: Draft
+- **Status**: Implemented
 - **Author(s)**: AI agent, for toler1
 - **Date**: 2026-12-25
 - **Related**: spec 0004, #10
